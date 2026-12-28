@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Схемы: система индексации документов ECM</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --ink: #1b1f24;
+    --muted: #5b6472;
+    --line: #e2e6ec;
+    --accent: #0f766e;
+    --accent-soft: #e6f4f1;
+    --violet: #6d4aff;
+    --violet-soft: #efeaff;
+    --amber: #b45309;
+    --amber-soft: #fdf1e0;
+    --rose: #b42318;
+    --rose-soft: #fdeceb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #10141a;
+      --panel: #171c24;
+      --ink: #e8ecf2;
+      --muted: #9aa5b4;
+      --line: #262d38;
+      --accent: #4fd1c5;
+      --accent-soft: #12312e;
+      --violet: #a58bff;
+      --violet-soft: #241f3d;
+      --amber: #f0b267;
+      --amber-soft: #33260f;
+      --rose: #ff8f86;
+      --rose-soft: #3a1c1a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 24px 64px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  main { max-width: 1060px; margin: 0 auto; }
+  header { margin-bottom: 32px; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.01em; }
+  .lead { color: var(--muted); font-size: 17px; margin: 0; max-width: 76ch; }
+  .note {
+    margin: 24px 0 0;
+    padding: 14px 18px;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--rose);
+    border-radius: 8px;
+    background: var(--panel);
+    font-size: 15px;
+  }
+  .note strong { color: var(--rose); }
+  h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 40px 0 14px; font-weight: 600; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .card {
+    display: block;
+    padding: 20px 22px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    text-decoration: none;
+    color: inherit;
+  }
+  .card:hover, .card:focus-visible { border-color: var(--accent); outline: none; }
+  .card .kind {
+    display: inline-block;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 3px 8px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+  .k-arch { background: var(--accent-soft); color: var(--accent); }
+  .k-seq { background: var(--violet-soft); color: var(--violet); }
+  .k-erd { background: var(--amber-soft); color: var(--amber); }
+  .k-life { background: var(--rose-soft); color: var(--rose); }
+  .card h3 { margin: 0 0 8px; font-size: 19px; line-height: 1.25; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .card ul { margin: 12px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
+  .card li { margin-bottom: 4px; }
+  .file { display: block; margin-top: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; color: var(--accent); }
+  footer { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Схемы: система индексации документов ECM</h1>
+    <p class="lead">Пять автономных страниц о том, как документы ECM попадают в векторное хранилище: контейнеры системы, путь одного документа, модель данных, жизненный цикл задачи и расписание синхронизации. Каждая страница — отдельный файл, который открывается двойным щелчком без интернета и без внешних библиотек.</p>
+    <p class="note"><strong>Система только читает ECM.</strong> Ни один сценарий не пишет в ECM: изменения бизнес-данных остаются за ECM, а конвейер идемпотентно догоняет её состояние.</p>
+  </header>
+
+  <h2>Схемы</h2>
+  <div class="grid">
+
+    <a class="card" href="architecture.html">
+      <span class="kind k-arch">Архитектура</span>
+      <h3>Контейнерная схема системы</h3>
+      <p>Из чего состоит система и как связаны её части.</p>
+      <ul>
+        <li>Сервисы <code>ocr_service</code>, <code>worker_service</code>, <code>sync_service</code>, <code>analytics_service</code> и порты 9010–9013.</li>
+        <li>Внешние системы: ECM (ELMA365), n8n как оркестратор webhook-ов, Ollama для эмбеддингов и генерации.</li>
+        <li>Общая база PostgreSQL + pgvector: очередь <code>task</code>, чанки и журнал индексации, таблицы отчётности.</li>
+        <li>Отсюда можно перейти к схеме обработки документа, модели данных и жизненному циклу задачи.</li>
+      </ul>
+      <span class="file">architecture.html</span>
+    </a>
+
+    <a class="card" href="ocr-sequence.html">
+      <span class="kind k-seq">Последовательность</span>
+      <h3>Путь одного документа</h3>
+      <p>От сверки до записи чанков, плюс ветвь отказа.</p>
+      <ul>
+        <li>Сверка, постановка задачи в <code>task</code>, разбор очереди воркером и вызов шагов через n8n.</li>
+        <li>Конвертация формата, распознавание, чанкинг 500 символов с перекрытием 50 и эмбеддинги размерности 768.</li>
+        <li>Запись чанков в <code>document_vector_store</code> и отдельно строки в <code>document_index_journal</code>.</li>
+        <li>Ветвь отказа: <code>state=error</code>, <code>retry_count+1</code>, <code>next_retry_at</code> и повторная попытка.</li>
+      </ul>
+      <span class="file">ocr-sequence.html</span>
+    </a>
+
+    <a class="card" href="data-model.html">
+      <span class="kind k-erd">Модель данных</span>
+      <h3>Схема базы: 15 таблиц</h3>
+      <p>Четыре семейства таблиц с полным списком полей и ключей.</p>
+      <ul>
+        <li>Очередь: <code>task</code>.</li>
+        <li>Индекс: <code>document_vector_store</code> и <code>document_index_journal</code>.</li>
+        <li>Аналитика: семь таблиц прогонов и отчётов по сделкам и проектам.</li>
+        <li>Ассистент: пять таблиц прогонов, диалогов, состояния сделки и настроек.</li>
+        <li>Ключевая мысль: наличие чанков в векторе и признак «документ обработан» в журнале — разные факты.</li>
+      </ul>
+      <span class="file">data-model.html</span>
+    </a>
+
+    <a class="card" href="task-lifecycle.html">
+      <span class="kind k-life">Состояния</span>
+      <h3>Жизненный цикл задачи</h3>
+      <p>Состояния очереди, повторные попытки и защита от зависших задач.</p>
+      <ul>
+        <li>Основной путь: <code>waiting</code> → <code>processing</code> → <code>completed</code>.</li>
+        <li>Лестница попыток: первичные повторы сразу в очередь, вторичные — через <code>error</code> с <code>next_retry_at</code>.</li>
+        <li>Отложенный повтор не занимает воркер: очередь блокирует только состояние <code>processing</code>.</li>
+        <li>Вторичный контур возвращает в работу задачу, зависшую в <code>processing</code> дольше таймаута.</li>
+      </ul>
+      <span class="file">task-lifecycle.html</span>
+    </a>
+
+    <a class="card" href="sync-schedule.html">
+      <span class="kind k-arch">Расписание</span>
+      <h3>Планирование синхронизации</h3>
+      <p>Когда ставить задачи в очередь и в каком количестве.</p>
+      <ul>
+        <li>Окно расписания: начало, конец и часовой пояс; конец окна не включается.</li>
+        <li>Порция задач на цикл, интервал добора и останов после серии холостых проходов.</li>
+        <li>Fair-share по типам документов: почему не FIFO и как тяжёлые договоры не забивают очередь лёгких писем.</li>
+        <li>Флаг включения синхронизации и ручной запуск цикла.</li>
+      </ul>
+      <span class="file">sync-schedule.html</span>
+    </a>
+
+  </div>
+
+  <footer>
+    <p>Все страницы автономны: один файл, без внешних библиотек и обращений в сеть. В каждой схеме есть переключатель светлой и тёмной темы, режим «Статика» для остановки анимации и кнопка экспорта в изображение или SVG. Данные обезличены: домены и организации приведены как примеры.</p>
+  </footer>
+</main>
+</body>
+</html>
