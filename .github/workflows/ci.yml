@@ -1,0 +1,112 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CI портфолио-репозитория ecm-ocr-pipeline.
+#
+# Все четыре набора тестов зелёные, поэтому все четыре job-а обязательные:
+# continue-on-error нигде не выставлен, красный тест блокирует merge.
+#   ocr_service 426, sync_service 155, worker_service 140, analytics_service 218.
+#
+# Job secret-scan тоже обязательный: он блокирует коммит с настоящим токеном
+# (правила и allowlist — в .gitleaks.toml, он же используется pre-commit-хуком).
+# ─────────────────────────────────────────────────────────────────────────────
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Права минимальные: код только читается. pull-requests: write нужен
+# ровно для одного — gitleaks-action оставляет в PR комментарий с находками.
+permissions:
+  contents: read
+  pull-requests: write
+
+# Новый push в ту же ветку отменяет предыдущий прогон: не тратим минуты
+# на устаревший коммит.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  # pytest и плагины нужны только раннеру, в requirement.txt сервисов их нет
+  # (кроме worker_service, где pytest уже указан). Ставим одной строкой, чтобы
+  # не дублировать список в четырёх job-ах.
+  TEST_DEPS: "pytest pytest-asyncio httpx"
+
+jobs:
+  # Обязательный набор stage 1: OCR — ядро пайплайна.
+  tests-ocr:
+    name: Тесты ocr_service
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+      - name: Установить зависимости и прогнать тесты
+        uses: ./.github/actions/run-service-tests
+        with:
+          service: ocr_service
+          python-version: ${{ env.PYTHON_VERSION }}
+          extra-deps: ${{ env.TEST_DEPS }}
+
+  tests-sync:
+    name: Тесты sync_service
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+      - name: Установить зависимости и прогнать тесты
+        uses: ./.github/actions/run-service-tests
+        with:
+          service: sync_service
+          python-version: ${{ env.PYTHON_VERSION }}
+          extra-deps: ${{ env.TEST_DEPS }}
+
+  tests-worker:
+    name: Тесты worker_service
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+      - name: Установить зависимости и прогнать тесты
+        uses: ./.github/actions/run-service-tests
+        with:
+          service: worker_service
+          python-version: ${{ env.PYTHON_VERSION }}
+          extra-deps: ${{ env.TEST_DEPS }}
+
+  tests-analytics:
+    name: Тесты analytics_service
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+      - name: Установить зависимости и прогнать тесты
+        uses: ./.github/actions/run-service-tests
+        with:
+          service: analytics_service
+          python-version: ${{ env.PYTHON_VERSION }}
+          extra-deps: ${{ env.TEST_DEPS }}
+
+  # Обязательная проверка на секреты. Ловит то, что не должен пропустить
+  # git: токены ELMA/n8n, ключ JWT, приватные ключи, DSN с паролем.
+  secret-scan:
+    name: Поиск секретов (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить код вместе с историей
+        uses: actions/checkout@v4
+        with:
+          # gitleaks сравнивает коммиты PR/push, поэтому нужна вся история.
+          fetch-depth: 0
+
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Явно указываем конфиг: иначе проверка пойдёт по набору по умолчанию
+          # без правил проекта и без allowlist для заглушек.
+          GITLEAKS_CONFIG: .gitleaks.toml
+          # GITLEAKS_LICENSE нужен только организациям. Для личного аккаунта
+          # переменную можно не задавать — action работает без лицензии.
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}

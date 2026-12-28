@@ -1,0 +1,43 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Хуки pre-commit: проверяют коммит до того, как он попадёт в историю.
+# То, что не прошло здесь, потом не нужно вычищать из git (и из чужих клонов).
+#
+# Установка (один раз на клон):
+#   pip install pre-commit     # или: pipx install pre-commit
+#   pre-commit install
+# Ручной прогон по всем файлам:
+#   pre-commit run --all-files
+#
+# Хук gitleaks собирается pre-commit из исходников, поэтому нужен Go (>= 1.22).
+# Если Go на машине нет: поставьте бинарь gitleaks из релизов
+# https://github.com/gitleaks/gitleaks/releases, и замените блок «Секреты»
+# на локальный хук с language: system и entry
+# «gitleaks git --pre-commit --redact --staged --verbose» (pass_filenames: false).
+# ─────────────────────────────────────────────────────────────────────────────
+repos:
+  # ── Секреты ──
+  # Главный хук: настоящий токен, ключ или DSN не должен попасть в коммит.
+  # Правила, allowlist и пояснения — в .gitleaks.toml; тот же файл использует
+  # CI-job secret-scan, поэтому локальная и CI-проверки не расходятся.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # ── Гигиена файлов ──
+  # Мелочи, которые портят diff и ломают чужие инструменты:
+  #   end-of-file-fixer    — файл заканчивается переводом строки, иначе git
+  #                          показывает «\ No newline at end of file»;
+  #   trailing-whitespace  — нет пробелов в конце строк (шум в diff);
+  #   check-yaml           — YAML, включая .github/workflows/ci.yml, разбирается
+  #                          без ошибок (кривой workflow = красный CI);
+  #   check-merge-conflict — в файле не осталось маркеров <<<<<<< и >>>>>>>.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: end-of-file-fixer
+      # Два пробела в конце строки в Markdown — жёсткий перенос, а не мусор.
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: check-yaml
+      - id: check-merge-conflict

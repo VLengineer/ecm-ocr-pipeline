@@ -1,0 +1,49 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Составное действие: ставит зависимости одного сервиса и прогоняет его тесты.
+#
+# Зачем: все четыре job-а отличаются только именем сервиса, и без этого файла
+# один и тот же блок «setup-python + pip install + pytest» пришлось бы держать
+# в четырёх копиях. Кэш pip настраивается по requirement.txt того сервиса,
+# который передан во входе service, поэтому у каждого сервиса свой ключ кэша.
+# ─────────────────────────────────────────────────────────────────────────────
+name: Тесты сервиса
+description: Ставит requirement.txt сервиса и запускает pytest из его каталога
+
+inputs:
+  service:
+    description: Каталог сервиса внутри services/ (например, ocr_service)
+    required: true
+  python-version:
+    description: Версия Python
+    required: false
+    default: "3.12"
+  extra-deps:
+    description: Пакеты, которых нет в requirement.txt сервиса (pytest и плагины)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Python ${{ inputs.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        # Кэш pip привязан к requirement.txt конкретного сервиса.
+        cache: pip
+        cache-dependency-path: services/${{ inputs.service }}/requirement.txt
+
+    - name: Установить зависимости
+      shell: bash
+      run: |
+        cd services/${{ inputs.service }}
+        python -m pip install --upgrade pip
+        python -m pip install -r requirement.txt ${{ inputs.extra-deps }}
+
+    - name: Прогнать тесты
+      shell: bash
+      # pytest запускается из каталога сервиса: так работает pythonpath = . из
+      # pytest.ini и импорты вида `from app... import ...`.
+      run: |
+        cd services/${{ inputs.service }}
+        python -m pytest -q
