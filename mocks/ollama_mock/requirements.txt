@@ -1,0 +1,6 @@
+# Зависимости мока Ollama. Версии зафиксированы и совпадают с версиями,
+# которые используют сервисы стенда (services/*/requirement.txt).
+fastapi==0.141.1
+uvicorn==0.52.1
+pydantic==2.13.4
+pydantic-settings==2.14.2

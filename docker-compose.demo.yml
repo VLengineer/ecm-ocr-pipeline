@@ -1,0 +1,409 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Демонстрационный стенд ecm-ocr-pipeline.
+#
+# Назначение: поднять все четыре сервиса и их внешние зависимости в виде моков,
+# чтобы человек, склонировавший репозиторий, увидел работающий конвейер без
+# доступа к интернету и без настоящей ECM-системы.
+#
+# Запуск:
+#     python tools/gen_demo_data.py          # один раз: данные и фикстуры
+#     docker compose -f docker-compose.demo.yml up --build
+#
+# Стенд самодостаточен: своя сеть, свои тома, никаких внешних сервисов. Наружу
+# открыты только Swagger/API сервисов, у которых есть что показать руками;
+# моки и PostgreSQL живут во внутренней сети.
+#
+# Все значения-заглушки (пароли, токены) вымышленные. Реальных секретов и
+# реальных доменов в файле нет: наружу стенд не ходит.
+#
+# Порты на хосте: 9010 (ocr_service), 9012 (sync_service), 9013
+# (analytics_service) — те же, что у сервисов внутри сети. worker_service,
+# моки и PostgreSQL наружу не смотрят.
+#
+# Если на машине уже поднят dev-контур из services/docker-compose.yml (он
+# занимает 9010–9013), переопределите хост-порты демо-стенда, не трогая
+# рабочий контур:
+#     DEMO_OCR_PORT=9080 DEMO_SYNC_PORT=9082 DEMO_ANALYTICS_PORT=9083 \
+#         docker compose -f docker-compose.demo.yml up -d
+# Внутри сети порты сервисов при этом не меняются.
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: ecm-ocr-demo
+
+# ── Общие значения ───────────────────────────────────────────────────────────
+x-demo-common: &demo-common
+  restart: unless-stopped
+  networks:
+    - demo_net
+
+# Заглушки «секретов». Значения нарочно длинные: сервисы fail-closed и
+# отказываются стартовать с коротким JWT_SECRET / COMMON_API_TOKEN (минимум
+# 32 символа) и с известными слабыми значениями вроде «change-me».
+x-demo-secrets: &demo-secrets
+  # PostgreSQL демо-стенда: пароль-заглушка, база только для демо.
+  POSTGRES_USER: ${DEMO_POSTGRES_USER:-demo}
+  POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:-change-me-postgres-password}
+  POSTGRES_DB: ${DEMO_POSTGRES_DB:-demo}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  # Единый бессрочный Bearer-токен: принимается всеми защищёнными маршрутами
+  # и используется моком n8n для callback-ов в ocr_service.
+  COMMON_API_TOKEN: ${DEMO_COMMON_API_TOKEN:-change-me-common-api-token-0123456789abcdef}
+  # Секрет подписи JWT (нужен только для POST /token ocr_service).
+  JWT_SECRET: ${DEMO_JWT_SECRET:-change-me-demo-jwt-secret-0123456789abcdef}
+  JWT_ALGORITHM: HS256
+  ACCESS_TOKEN_EXPIRE_MINUTES: "0"
+
+services:
+  # ── База данных ────────────────────────────────────────────────────────────
+  # Образ с расширением pgvector: схема использует `embedding VECTOR(768)`.
+  # PGHOST: localhost внутри контейнера не нужен, но наружу порт не открыт —
+  # база доступна только сервисам стенда.
+  postgres:
+    <<: *demo-common
+    image: pgvector/pgvector:pg16
+    container_name: demo_postgres
+    environment:
+      POSTGRES_USER: ${DEMO_POSTGRES_USER:-demo}
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:-change-me-postgres-password}
+      POSTGRES_DB: ${DEMO_POSTGRES_DB:-demo}
+      TZ: Europe/Moscow
+    volumes:
+      - demo_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${DEMO_POSTGRES_USER:-demo} -d ${DEMO_POSTGRES_DB:-demo}
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # ── Применение схемы и демонстрационного сида ──────────────────────────────
+  # Отдельный сервис, а не docker-entrypoint-initdb.d: точка входа postgres
+  # применяет файлы только при первой инициализации тома. Здесь схема и сид
+  # применяются при каждом запуске стенда, идемпотентно, и сервисы ждут
+  # успешного завершения этого шага.
+  db_init:
+    image: pgvector/pgvector:pg16
+    container_name: demo_db_init
+    restart: "no"
+    networks:
+      - demo_net
+    environment:
+      POSTGRES_USER: ${DEMO_POSTGRES_USER:-demo}
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:-change-me-postgres-password}
+      POSTGRES_DB: ${DEMO_POSTGRES_DB:-demo}
+      PGPASSWORD: ${DEMO_POSTGRES_PASSWORD:-change-me-postgres-password}
+      PGHOST: postgres
+      PGPORT: "5432"
+      MIGRATIONS_DIR: /migrations
+      SEED_FILE: /seed/seed.sql
+    volumes:
+      # Реальные миграции репозитория — без копий, чтобы схема не разъезжалась.
+      - ./services/init_db:/migrations:ro
+      # Сид и скрипт применения: оба создаёт tools/gen_demo_data.py / репозиторий.
+      - ./demo/seed.sql:/seed/seed.sql:ro
+      - ./demo/postgres/00-apply-migrations.sh:/scripts/apply.sh:ro
+    entrypoint: ["bash", "/scripts/apply.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ── Мок ECM-системы (ELMA365) ──────────────────────────────────────────────
+  # Во внутренней сети: наружу порт не открыт, обращаются только сервисы.
+  ecm_mock:
+    <<: *demo-common
+    build:
+      context: ./mocks/ecm_mock
+      dockerfile: Dockerfile
+    container_name: demo_ecm_mock
+    environment:
+      APP_PORT: "8080"
+      FIXTURES_DIR: /fixtures
+      DATA_DIR: /demo-data
+      # Адрес, по которому ссылки на файлы доступны сервисам стенда.
+      ECM_PUBLIC_BASE_URL: http://ecm_mock:8080
+      ECM_LIST_PATH: /api/documents
+      ECM_OUTGOING_LIST_PATH: /api/outgoing-documents
+      LOG_LEVEL: INFO
+    volumes:
+      - ./mocks/fixtures:/fixtures:ro
+      - ./demo/data:/demo-data:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/').read()"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # ── Мок n8n: webhook-и конвейера ───────────────────────────────────────────
+  n8n_mock:
+    <<: *demo-common
+    build:
+      context: ./mocks/n8n_mock
+      dockerfile: Dockerfile
+    container_name: demo_n8n_mock
+    environment:
+      APP_PORT: "5678"
+      FIXTURES_DIR: /fixtures
+      # Callback-и в ocr_service: векторизация и завершение задачи.
+      CALLBACKS_ENABLED: "true"
+      OCR_SERVICE_BASE_URL: http://ocr_service:9010
+      COMMON_API_TOKEN: ${DEMO_COMMON_API_TOKEN:-change-me-common-api-token-0123456789abcdef}
+      LOG_LEVEL: INFO
+    volumes:
+      - ./mocks/fixtures:/fixtures:ro
+    # Зависимости от ocr_service здесь намеренно НЕТ: ocr_service сам ждёт
+    # n8n_mock, и обратная зависимость создала бы цикл. Готовность ocr_service
+    # гарантирует worker_service (единственный, кто пользуется этими webhook-ами).
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5678/').read()"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # ── Мок Ollama: детерминированные эмбеддинги ───────────────────────────────
+  ollama_mock:
+    <<: *demo-common
+    build:
+      context: ./mocks/ollama_mock
+      dockerfile: Dockerfile
+    container_name: demo_ollama_mock
+    environment:
+      APP_PORT: "11435"
+      FIXTURES_DIR: /fixtures
+      LOG_LEVEL: INFO
+    volumes:
+      - ./mocks/fixtures:/fixtures:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:11435/').read()"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # ── Сервис 1: OCR и векторное хранилище ────────────────────────────────────
+  # Порт наружу: Swagger (/docs) и API, по которым проверяющий работает руками.
+  ocr_service:
+    <<: *demo-common
+    build:
+      context: ./services/ocr_service
+      dockerfile: Dockerfile
+    container_name: demo_ocr_service
+    ports:
+      - "${DEMO_OCR_PORT:-9010}:9010"
+    environment:
+      <<: *demo-secrets
+      APP_HOST: 0.0.0.0
+      APP_PORT: "9010"
+      LOG_LEVEL: INFO
+      # ── Ollama: мок вместо модели ──
+      OLLAMA_HOST: ollama_mock
+      OLLAMA_PORT: "11435"
+      OLLAMA_EMBEDDING_MODEL: demo-embedding-model:768
+      # ── n8n: мок webhook-ов ──
+      N8N_BASE_URL: http://n8n_mock:5678
+      N8N_OCR_WEBHOOK_PATH: /webhook/ocr
+      N8N_CREATE_DOC_WEBHOOK_PATH: /webhook/create_elma_document
+      N8N_RECOGNIZE_WEBHOOK_PATH: /webhook/recognize_document
+      N8N_REQUEST_TIMEOUT_SEC: "30"
+      N8N_TOKEN: ${DEMO_COMMON_API_TOKEN:-change-me-common-api-token-0123456789abcdef}
+      # ── ECM: мок ELMA365 ──
+      ELMA_BASE_URL: http://ecm_mock:8080
+      ELMA_TOKEN: change-me-elma-token
+      ELMA_LIST_PATH: /api/documents
+      ELMA_OUTGOING_LIST_PATH: /api/outgoing-documents
+      ELMA_REQUEST_TIMEOUT_SEC: "30"
+      # Дополнительные разрешённые хосты скачивания документов. Хост из
+      # ELMA_BASE_URL разрешён всегда; мок отдаёт файлы с того же хоста.
+      ELMA_DOWNLOAD_ALLOWED_HOSTS: ""
+      # Учётные данные для POST /token. Значения-заглушки: логин demo.
+      OCR_AUTH_USERNAME: demo
+      OCR_AUTH_PASSWORD: change-me-demo
+      CORS_ALLOW_ORIGINS: ""
+      # ── Лестница повторов fail-callback ──
+      TASK_FAIL_MAX_ATTEMPTS: "12"
+      TASK_FAIL_RETRY_DELAY_SEC: "120"
+      CHUNK_SIZE: "500"
+      CHUNK_OVERLAP: "50"
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 1G
+    memswap_limit: 4G
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db_init:
+        condition: service_completed_successfully
+      ollama_mock:
+        condition: service_healthy
+      n8n_mock:
+        condition: service_healthy
+      ecm_mock:
+        condition: service_healthy
+
+  # ── Сервис 2: воркер очереди ───────────────────────────────────────────────
+  # Порт наружу НЕ открыт: у воркера нет публичного API, он работает в фоне.
+  # Состояние смотрят через логи (`docker compose logs worker_service`) и через
+  # API ocr_service/analytics_service.
+  worker_service:
+    <<: *demo-common
+    build:
+      context: ./services/worker_service
+      dockerfile: Dockerfile
+    container_name: demo_worker_service
+    environment:
+      <<: *demo-secrets
+      APP_HOST: 0.0.0.0
+      APP_PORT: "9011"
+      LOG_LEVEL: INFO
+      # ── n8n: мок webhook-ов (пути совпадают с настройкой мока) ──
+      N8N_BASE_URL: http://n8n_mock:5678
+      N8N_OCR_WEBHOOK_PATH: /webhook/ocr
+      N8N_CREATE_DOC_WEBHOOK_PATH: /webhook/create_elma_document
+      N8N_FILL_RAG_INCOMING_CORRESPONDENCE_WEBHOOK_PATH: /webhook/fill_rag_incoming_correspondence
+      N8N_FILL_RAG_OUTGOING_CORRESPONDENCE_WEBHOOK_PATH: /webhook/fill_rag_outgoing_correspondence
+      N8N_FILL_RAG_INCOMING_CONTRACT_WEBHOOK_PATH: /webhook/fill_rag_incoming_contract
+      N8N_FILL_RAG_OUTGOING_CONTRACT_WEBHOOK_PATH: /webhook/fill_rag_outgoing_contract
+      N8N_FILL_RAG_GENERIC_DOCUMENT_WEBHOOK_PATH: /webhook/fill_rag_generic_document
+      N8N_REQUEST_TIMEOUT_SEC: "120"
+      N8N_TOKEN: ${DEMO_COMMON_API_TOKEN:-change-me-common-api-token-0123456789abcdef}
+      # ── Воркер: в демо опрос чаще, ожидания короче ──
+      WORKER_POLL_INTERVAL_SEC: "3"
+      WORKER_MAX_RETRIES: "3"
+      WORKER_SECONDARY_RETRY_INTERVAL_SEC: "60"
+      WORKER_MAX_SECONDARY_RETRIES: "3"
+      WORKER_STALE_PROCESSING_TIMEOUT_SEC: "600"
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+    memswap_limit: 1G
+    depends_on:
+      db_init:
+        condition: service_completed_successfully
+      # Воркер ждёт и n8n-мок, и ocr_service: мок n8n выполняет callback-и в
+      # ocr_service (векторизация и завершение задачи), поэтому оба должны быть
+      # готовы, иначе первые задачи уйдут в error.
+      n8n_mock:
+        condition: service_healthy
+      ocr_service:
+        condition: service_healthy
+
+  # ── Сервис 3: сверка ECM → очередь ─────────────────────────────────────────
+  # Порт наружу: POST /api/v1/sync/run и GET /api/v1/sync/status — их
+  # проверяющий запускает руками, плюс Swagger.
+  sync_service:
+    <<: *demo-common
+    build:
+      context: ./services/sync_service
+      dockerfile: Dockerfile
+    container_name: demo_sync_service
+    ports:
+      - "${DEMO_SYNC_PORT:-9012}:9012"
+    environment:
+      <<: *demo-secrets
+      APP_HOST: 0.0.0.0
+      APP_PORT: "9012"
+      LOG_LEVEL: INFO
+      # ── ECM: мок ELMA365 ──
+      ELMA_BASE_URL: http://ecm_mock:8080
+      ELMA_TOKEN: change-me-elma-token
+      # Список приложений небольшой: забираем всё одной страницей.
+      ELMA_PAGE_SIZE: "1000"
+      ELMA_REQUEST_TIMEOUT_SEC: "30"
+      ELMA_MAX_RETRIES: "3"
+      ELMA_RETRY_BASE_DELAY_SEC: "0.5"
+      ELMA_RETRY_MAX_DELAY_SEC: "8.0"
+      # ── Расписание: в демо цикл включён, но старт его не запускает ──
+      SYNC_ENABLED: "true"
+      SYNC_RUN_ON_STARTUP: "false"
+      SYNC_SCHEDULE_TIME: "20:00"
+      SYNC_SCHEDULE_END_TIME: "05:30"
+      SYNC_SCHEDULE_TZ: Europe/Moscow
+      SYNC_MAX_TASKS_PER_CYCLE: "10"
+      SYNC_DRAIN_INTERVAL_SEC: "60"
+      SYNC_MAX_ATTEMPTS: "3"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+    memswap_limit: 512M
+    depends_on:
+      db_init:
+        condition: service_completed_successfully
+      ecm_mock:
+        condition: service_healthy
+
+  # ── Сервис 4: аналитика CRM ────────────────────────────────────────────────
+  # Порт наружу: Swagger и API отчётов — их проверяющий смотрит руками.
+  analytics_service:
+    <<: *demo-common
+    build:
+      context: ./services/analytics_service
+      dockerfile: Dockerfile
+    container_name: demo_analytics_service
+    ports:
+      - "${DEMO_ANALYTICS_PORT:-9013}:9013"
+    environment:
+      <<: *demo-secrets
+      APP_HOST: 0.0.0.0
+      APP_PORT: "9013"
+      LOG_LEVEL: INFO
+      # ── ECM: мок ELMA365 ──
+      ELMA_BASE_URL: http://ecm_mock:8080
+      ELMA_TOKEN: change-me-elma-token
+      ELMA_REQUEST_TIMEOUT_SEC: "30"
+      ELMA_MAX_RETRIES: "3"
+      # ── API аналитики: Bearer-токен (совпадает с COMMON_API_TOKEN демо) ──
+      ANALYTICS_API_TOKEN: ${DEMO_COMMON_API_TOKEN:-change-me-common-api-token-0123456789abcdef}
+      ANALYTICS_RETENTION_DAYS: "180"
+      # ── n8n: мок webhook-ов отчётов ──
+      ANALYTICS_N8N_WEBHOOK_URL: http://n8n_mock:5678/webhook/analytics-crm-weekly
+      PROJECT_REPORTS_N8N_WEBHOOK_URL: http://n8n_mock:5678/webhook/project-reports-ai
+      CLOSED_REPORTS_N8N_WEBHOOK_URL: http://n8n_mock:5678/webhook/closed-reports-ai
+      # Файлы бюджета берутся из того же мока: отдельный контур не нужен.
+      CLOSED_BUDGET_ELMA_BASE_URL: ""
+      CLOSED_BUDGET_ELMA_TOKEN: ""
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+    memswap_limit: 512M
+    depends_on:
+      db_init:
+        condition: service_completed_successfully
+      ecm_mock:
+        condition: service_healthy
+      n8n_mock:
+        condition: service_healthy
+
+networks:
+  # Своя сеть стенда: не пересекается с сетями других проектов
+  # (например, с app_net_dev рабочего контура).
+  demo_net:
+    name: demo_net
+    driver: bridge
+
+volumes:
+  # Данные PostgreSQL демо-стенда. `docker compose down -v` удаляет их вместе
+  # с базой; при обычном `down` база сохраняется и сид применяется повторно.
+  demo_pgdata:
+    name: demo_pgdata
