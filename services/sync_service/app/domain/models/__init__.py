@@ -1,0 +1,41 @@
+"""Доменные модели sync_service."""
+
+from app.domain.models.document_ref import (
+    CALL_TYPE_PREFIX,
+    COMMON_ELMA_FIELDS,
+    DOC_KIND_METADATA_KEY,
+    ELMA_ID_FIELD,
+    TASK_STATE_WAITING,
+    SPECIFIC_ELMA_FIELDS,
+    AppLocation,
+    DocKind,
+    ElmaApp,
+    ElmaDocument,
+    JournalEntry,
+    JournalStatus,
+    SkipDecision,
+    SkipReason,
+    SyncResult,
+    TaskDraft,
+    build_elma_apps,
+)
+
+__all__ = [
+    "CALL_TYPE_PREFIX",
+    "COMMON_ELMA_FIELDS",
+    "DOC_KIND_METADATA_KEY",
+    "ELMA_ID_FIELD",
+    "SPECIFIC_ELMA_FIELDS",
+    "TASK_STATE_WAITING",
+    "AppLocation",
+    "DocKind",
+    "ElmaApp",
+    "ElmaDocument",
+    "JournalEntry",
+    "JournalStatus",
+    "SkipDecision",
+    "SkipReason",
+    "SyncResult",
+    "TaskDraft",
+    "build_elma_apps",
+]
